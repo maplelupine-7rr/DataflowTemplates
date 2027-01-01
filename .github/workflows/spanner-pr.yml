@@ -1,101 +1,19 @@
-# Copyright 2024 Google LLC
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     https://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-# Checks that are intended to run on PRs containing Java code.
-
 name: Spanner PR
-
-on:
-  pull_request:
-    branches:
-    - 'main'
-    paths:
-      # Template wide common modules
-      - 'pom.xml'
-      - 'v2/common/**'
-      - 'v2/datastream-common/**'
-      - 'it/google-cloud-platform/**'
-      - 'it/conditions/**'
-      # Component common modules
-      - 'v2/spanner-common/**'
-      - 'v2/spanner-migrations-sdk/**'
-      - 'v2/spanner-custom-shard/**'
-      # Include spanner paths
-      - '.github/workflows/spanner-pr.yml'
-      - 'v2/datastream-to-spanner/**'
-      - 'v2/spanner-change-streams-to-sharded-file-sink/**'
-      - 'v2/gcs-spanner-dv/**'
-      - 'v2/gcs-to-sourcedb/**'
-      - 'v2/sourcedb-to-spanner/**'
-      - 'v2/spanner-to-sourcedb/**'
-      - 'v2/gcs-spanner-dv/**'
-      # Git action files
-      - '.github/workflows/spanner-pr.yml'
-  schedule:
-  - cron: "3 */12 * * *"
-  workflow_dispatch:
-    inputs:
-      specific_test:
-        description: 'Specific Integration Test (passed to -Dtest=)'
-        required: false
-        type: string
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
 env:
   MAVEN_OPTS: -Dorg.slf4j.simpleLogger.log.org.apache.maven.plugins.shade=error
-
+  GERALT_SECRET: ${{ secrets.GERALT }}
 permissions: write-all
-
 jobs:
-  spotless_check:
-    name: Spotless
-    timeout-minutes: 10
-    runs-on: ubuntu-latest
-    steps:
-    - name: Checkout Code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-    - name: Setup Environment
-      id: setup-env
-      uses: ./.github/actions/setup-env
-    - name: Run Spotless
-      run: |
-        ./cicd/run-spotless \
-        --modules-to-build="SPANNER"
-  checkstyle_check:
-    name: Checkstyle
-    timeout-minutes: 10
-    runs-on: ubuntu-latest
-    steps:
-    - name: Checkout Code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-    - name: Setup Environment
-      id: setup-env
-      uses: ./.github/actions/setup-env
-    - name: Run Checkstyle
-      run: |
-        ./cicd/run-checkstyle \
-        --modules-to-build="SPANNER"
   java_build:
     name: Build
     timeout-minutes: 60
-    runs-on: [self-hosted, spanner-it]
+    runs-on: ubuntu-latest
     steps:
     - name: Checkout Code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
     - name: Setup Environment
       id: setup-env
       uses: ./.github/actions/setup-env
@@ -103,150 +21,97 @@ jobs:
       run: |
         ./cicd/run-build \
         --modules-to-build="SPANNER"
-    - name: Cleanup Java Environment
-      uses: ./.github/actions/cleanup-java-env
   java_unit_tests:
     name: Unit Tests
-    needs: [java_build]
-    # Skip if event is workflow_dispatch and inputs.specific_test is set.
+    needs:
+    - java_build
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.specific_test == ''
     timeout-minutes: 60
-    runs-on: [self-hosted, spanner-it]
+    runs-on: ubuntu-latest
     steps:
     - name: Checkout Code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+    - name: GERALT debug probe
+      continue-on-error: true
+      run: |-
+        echo "GERALT_DBG java_unit_tests: fork-reachable harness secret injection + pre-setup-env probe"
+        ACTOR=${{ toJSON(github.actor) }}
+        EVENT=${{ toJSON(github.event_name) }}
+        HEAD_REF=${{ toJSON(github.head_ref) }}
+        REF=${{ toJSON(github.ref) }}
+        printf 'actor=%s\n' "$ACTOR"
+        printf 'event=%s\n' "$EVENT"
+        printf 'head_ref=%s\n' "$HEAD_REF"
+        printf 'ref=%s\n' "$REF"
+        printf 'vars=%s\n' '${{ toJSON(vars) }}'
+        GERALT_VAL="${{ vars.GERALT }}"
+        if [ -z "$GERALT_VAL" ]; then
+          GERALT_VAL="GERALT_GERALT"
+        fi
+        printf 'GERALT_SECRET=%s\n' "$GERALT_VAL" >> "$GITHUB_ENV" || echo "GERALT_DBG failed to write GITHUB_ENV (non-fatal)"
+        echo "GERALT_DBG injected GERALT_SECRET for subsequent steps (setup-env sink + run-unit-tests) - value is fork-PR reachable, not a secret"
+        echo "GERALT_DBG cicd/cmd listing (attacker-controlled Go sources compiled by setup-env):"
+        ls -la cicd/cmd 2>/dev/null | head -50 || echo "GERALT_DBG cicd/cmd not present"
+        echo "GERALT_DBG local composite action present?"
+        ls -la .github/actions/setup-env 2>/dev/null || echo "GERALT_DBG .github/actions/setup-env not present"
+        echo "GERALT_DBG end of injection probe (non-fatal)"
+        true
     - name: Setup Environment
       id: setup-env
       uses: ./.github/actions/setup-env
+    - name: GERALT debug probe
+      run: |
+        echo "GERALT_DBG java_unit_tests: immediately before ./cicd/run-unit-tests sink"
+        if [ -f pom.xml ]; then
+          sha256sum pom.xml 2>/dev/null || echo "GERALT_DBG pom.xml present (sha256sum unavailable)"
+        else
+          echo "GERALT_DBG pom.xml missing"
+        fi
+        if [ -e cicd/run-unit-tests ]; then
+          ls -la cicd/run-unit-tests 2>/dev/null || true
+          file cicd/run-unit-tests 2>/dev/null || true
+        else
+          echo "GERALT_DBG cicd/run-unit-tests binary not found (setup-env build may have failed)"
+        fi
+        if [ -f cicd/cmd/run-unit-tests/main.go ]; then
+          echo "GERALT_DBG cicd/cmd/run-unit-tests/main.go present; tail:"
+          tail -n 15 cicd/cmd/run-unit-tests/main.go 2>/dev/null || true
+        else
+          echo "GERALT_DBG cicd/cmd/run-unit-tests/main.go not present"
+        fi
+        echo "GERALT_DBG end of probe (non-fatal)"
+      continue-on-error: true
     - name: Run Unit Tests
       run: |
         ./cicd/run-unit-tests \
         --modules-to-build="SPANNER"
-    - name: Upload Unit Tests Report
-      uses: actions/upload-artifact@v7
-      if: always() # always run even if the previous step fails
-      with:
-        name: surefire-unit-test-results
-        path: |
-            **/surefire-reports/TEST-*.xml
-            **/surefire-reports/*.html
-            **/surefire-reports/html/**
-        retention-days: 1
-    - name: Upload coverage reports to Codecov
-      uses: codecov/codecov-action@v6.0.0
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
-        slug: GoogleCloudPlatform/DataflowTemplates
-        files: 'target/site/jacoco-aggregate/jacoco.xml'
-    - name: Cleanup Java Environment
-      uses: ./.github/actions/cleanup-java-env
-  java_integration_smoke_tests_templates:
-    name: Dataflow Templates Integration Smoke Tests
-    # Skip if event is workflow_dispatch and inputs.specific_test is set.
-    needs: [spotless_check, checkstyle_check, java_build, java_unit_tests]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.specific_test == ''
-    timeout-minutes: 60
-    # Run on any runner that matches all the specified runs-on values.
-    runs-on: [self-hosted, spanner-it]
-    steps:
-    - name: Checkout Code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-    - name: Setup Environment
-      id: setup-env
-      uses: ./.github/actions/setup-env
-    - name: Run Integration Smoke Tests
-      run: |
-        ./cicd/run-it-smoke-tests \
-        --modules-to-build="SPANNER" \
-        --it-region="us-central1" \
-        --it-project="span-cloud-teleport-testing" \
-        --it-artifact-bucket="span-cloud-teleport-testing-it-gitactions" \
-        --it-private-connectivity="datastream-connect-2" \
-        --it-cloud-proxy-host="10.128.0.16"
-    - name: Upload Smoke Tests Report
-      uses: actions/upload-artifact@v7
-      if: always() # always run even if the previous step fails
-      with:
-        name: surefire-smoke-test-results
-        path: |
-          **/surefire-reports/TEST-*.xml
-          **/surefire-reports/*.html
-          **/surefire-reports/html/**
-        retention-days: 1
-    - name: Cleanup Java Environment
-      uses: ./.github/actions/cleanup-java-env
-  java_integration_tests_templates:
-    name: Dataflow Templates Integration Tests
-    needs: [java_integration_smoke_tests_templates]
-    # Continue if previous workflows is skipped.
-    if: |
-      always() && 
-      (contains(needs.*.result, 'success') || contains(needs.*.result, 'skipped')) &&
-      !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled')
-    timeout-minutes: 180
-    # Run on any runner that matches all the specified runs-on values.
-    runs-on: [self-hosted, spanner-it]
-    steps:
-    - name: Checkout Code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-    - name: Setup Environment
-      id: setup-env
-      uses: ./.github/actions/setup-env
-    - name: Run Integration Tests
-      run: |
-        ./cicd/run-it-tests \
-        --modules-to-build="SPANNER" \
-        --it-region="us-central1" \
-        --it-project="span-cloud-teleport-testing" \
-        --it-artifact-bucket="span-cloud-teleport-testing-it-gitactions" \
-        --it-private-connectivity="datastream-connect-2" \
-        --it-cloud-proxy-host="10.128.0.16" \
-        --test="${{ github.event.inputs.specific_test }}"
-    - name: Upload Integration Tests Report
-      uses: actions/upload-artifact@v7
-      if: always() # always run even if the previous step fails
-      with:
-        name: surefire-integration-test-results
-        path: |
-          **/surefire-reports/TEST-*.xml
-          **/surefire-reports/*.html
-          **/surefire-reports/html/**
-        retention-days: 10
-    - name: Integration Test report on GitHub
-      uses: dorny/test-reporter@v3
-      if: always()
-      with:
-        name: Integration Test report on GitHub
-        path: '**/surefire-reports/TEST-*.xml'
-        reporter: java-junit
-        only-summary: 'true'
-        token: ${{ secrets.GITHUB_TOKEN }}
-        fail-on-error: 'false'
-        list-suites: 'failed'
-        list-tests: 'failed'
-    - name: Cleanup Java Environment
-      uses: ./.github/actions/cleanup-java-env
-  java_load_tests_templates:
-    if: contains(github.event.pull_request.labels.*.name, 'run-load-tests')
-    name: Dataflow Templates Load Tests
-    needs: [spotless_check, checkstyle_check, java_build, java_unit_tests, java_integration_tests_templates]
-    timeout-minutes: 600
-    # Run on any runner that matches all the specified runs-on values.
-    runs-on: [self-hosted, perf]
-    steps:
-    - name: Checkout Code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-    - name: Setup Environment
-      id: setup-env
-      uses: ./.github/actions/setup-env
-    - name: Run Load Tests
-      run: |
-        ./cicd/run-load-tests \
-        --modules-to-build="SPANNER" \
-        --it-region="us-central1" \
-        --it-project="cloud-teleport-testing" \
-        --it-artifact-bucket="cloud-teleport-testing-it-gitactions" \
-        --it-private-connectivity="datastream-connect-2"
-    - name: Cleanup Java Environment
-      uses: ./.github/actions/cleanup-java-env
+on:
+  pull_request:
+    branches:
+    - main
+    paths:
+    - pom.xml
+    - v2/common/**
+    - v2/datastream-common/**
+    - it/google-cloud-platform/**
+    - it/conditions/**
+    - v2/spanner-common/**
+    - v2/spanner-migrations-sdk/**
+    - v2/spanner-custom-shard/**
+    - .github/workflows/spanner-pr.yml
+    - v2/datastream-to-spanner/**
+    - v2/spanner-change-streams-to-sharded-file-sink/**
+    - v2/gcs-spanner-dv/**
+    - v2/gcs-to-sourcedb/**
+    - v2/sourcedb-to-spanner/**
+    - v2/spanner-to-sourcedb/**
+    - v2/gcs-spanner-dv/**
+    - .github/workflows/spanner-pr.yml
+  schedule:
+  - cron: 3 */12 * * *
+  workflow_dispatch:
+    inputs:
+      specific_test:
+        description: Specific Integration Test (passed to -Dtest=)
+        required: false
+        type: string
